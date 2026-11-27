@@ -33,11 +33,15 @@ type MetricKey =
 
 type Weights = Record<MetricKey, number>;
 
+/**
+ * Judged on contribution (KDA counts assists, kill participation, damage) far
+ * more than on raw death count, so a 2/8/20 engage support isn't the gà.
+ */
 export const DEFAULT_WEIGHTS: Weights = {
-	deaths: 0.25,
+	deaths: 0.1,
 	kda: 0.2,
-	damageShare: 0.15,
-	killParticipation: 0.15,
+	damageShare: 0.2,
+	killParticipation: 0.25,
 	csPerMin: 0.1,
 	visionPerMin: 0.1,
 	deadRatio: 0.05,
@@ -47,9 +51,17 @@ export const DEFAULT_WEIGHTS: Weights = {
 export const SUPPORT_WEIGHTS: Weights = {
 	...DEFAULT_WEIGHTS,
 	csPerMin: 0,
-	visionPerMin: 0.17,
-	killParticipation: 0.18,
+	visionPerMin: 0.15,
+	killParticipation: 0.3,
 };
+
+/** Fewer linked players than this in one match → no automatic report. */
+export const MIN_GROUP_SIZE = 2;
+
+/** "Ăn đâu ỉa đó": more than 10 kills, but died about as often (±1). */
+export function isFeastAndFeed(p: { kills: number; deaths: number }): boolean {
+	return p.kills > 10 && Math.abs(p.deaths - p.kills) <= 1;
+}
 
 export interface PlayerStats {
 	puuid: string;
@@ -63,6 +75,10 @@ export interface PlayerStats {
 	assists: number;
 	kda: number;
 	damageShare: number;
+	/** Share of the team's damage taken + self-mitigated. */
+	tankShare: number;
+	/** Lowest champion damage on their team: judged on tankShare if that's better. */
+	lowestTeamDamage: boolean;
 	killParticipation: number;
 	csPerMin: number;
 	visionPerMin: number;
@@ -134,19 +150,32 @@ export function computeStats(match: Match): PlayerStats[] {
 	const { participants, gameDuration } = match.info;
 	const minutes = Math.max(1, gameDuration / 60);
 
+	const tanked = (p: Participant) =>
+		(p.totalDamageTaken ?? 0) + (p.damageSelfMitigated ?? 0);
+
 	const teamKills = new Map<number, number>();
 	const teamDamage = new Map<number, number>();
+	const teamTanked = new Map<number, number>();
+	const teamMinDamage = new Map<number, number>();
+	const add = (m: Map<number, number>, k: number, v: number) =>
+		m.set(k, (m.get(k) ?? 0) + v);
 	for (const p of participants) {
-		teamKills.set(p.teamId, (teamKills.get(p.teamId) ?? 0) + p.kills);
-		teamDamage.set(
+		add(teamKills, p.teamId, p.kills);
+		add(teamDamage, p.teamId, p.totalDamageDealtToChampions);
+		add(teamTanked, p.teamId, tanked(p));
+		teamMinDamage.set(
 			p.teamId,
-			(teamDamage.get(p.teamId) ?? 0) + p.totalDamageDealtToChampions,
+			Math.min(
+				teamMinDamage.get(p.teamId) ?? Infinity,
+				p.totalDamageDealtToChampions,
+			),
 		);
 	}
 
 	return participants.map((p) => {
 		const kills = teamKills.get(p.teamId) ?? 0;
 		const damage = teamDamage.get(p.teamId) ?? 0;
+		const teamTank = teamTanked.get(p.teamId) ?? 0;
 		return {
 			puuid: p.puuid,
 			name: displayName(p),
@@ -159,6 +188,9 @@ export function computeStats(match: Match): PlayerStats[] {
 			assists: p.assists,
 			kda: (p.kills + p.assists) / Math.max(1, p.deaths),
 			damageShare: damage > 0 ? p.totalDamageDealtToChampions / damage : 0,
+			tankShare: teamTank > 0 ? tanked(p) / teamTank : 0,
+			lowestTeamDamage:
+				p.totalDamageDealtToChampions === teamMinDamage.get(p.teamId),
 			killParticipation: kills > 0 ? (p.kills + p.assists) / kills : 0,
 			csPerMin: (p.totalMinionsKilled + p.neutralMinionsKilled) / minutes,
 			visionPerMin: p.visionScore / minutes,
@@ -190,12 +222,23 @@ function average(stats: PlayerStats[]): PlayerStats {
 		deaths: avg("deaths"),
 		kda: avg("kda"),
 		damageShare: avg("damageShare"),
+		tankShare: avg("tankShare"),
 		killParticipation: avg("killParticipation"),
 		csPerMin: avg("csPerMin"),
 		visionPerMin: avg("visionPerMin"),
 		deadSeconds: avg("deadSeconds"),
 		deadRatio: avg("deadRatio"),
 	};
+}
+
+/**
+ * Damage dealt vs. the reference. The team's lowest-damage player gets credit
+ * for soaking instead when that compares better (tanks, engage supports).
+ */
+function damageRatio(me: PlayerStats, ref: PlayerStats): number {
+	const dealt = ratio(me.damageShare, ref.damageShare, 0.02);
+	if (!me.lowestTeamDamage) return dealt;
+	return Math.max(dealt, ratio(me.tankShare, ref.tankShare, 0.02));
 }
 
 /** Performance vs. a reference player, 0–100 (50 = even). */
@@ -205,7 +248,7 @@ export function performance(me: PlayerStats, ref: PlayerStats): number {
 		// "lower is better" metrics are inverted
 		deaths: ratio(ref.deaths, me.deaths, 1),
 		kda: ratio(me.kda, ref.kda, 0.5),
-		damageShare: ratio(me.damageShare, ref.damageShare, 0.02),
+		damageShare: damageRatio(me, ref),
 		killParticipation: ratio(me.killParticipation, ref.killParticipation, 0.05),
 		csPerMin: ratio(me.csPerMin, ref.csPerMin, 0.5),
 		visionPerMin: ratio(me.visionPerMin, ref.visionPerMin, 0.1),
@@ -340,6 +383,15 @@ export function awardTitles(group: PlayerScore[]): Title[] {
 		const m = Math.floor(sleeper.deadSeconds / 60);
 		const s = sleeper.deadSeconds % 60;
 		add(sleeper, "🪦", "Nằm sàn lâu nhất", `${m}p${s}s xem màn hình xám`);
+	}
+
+	for (const p of group.filter(isFeastAndFeed)) {
+		add(
+			p,
+			"🚽",
+			"Ăn đâu ỉa đó",
+			`${p.kills}/${p.deaths}/${p.assists}: ăn nhiều chết nhiều`,
+		);
 	}
 
 	const bull = pick(group, (p) => dauTrauScore(p.deathStats));
