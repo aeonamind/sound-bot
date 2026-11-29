@@ -13,6 +13,8 @@ export interface LaneNumbers {
 	cs: number;
 	damage: number;
 	damageShare: number;
+	/** Share of the team's damage taken + mitigated, when known. */
+	tankShare?: number;
 	visionScore: number;
 	level: number;
 }
@@ -166,7 +168,9 @@ export function statCallouts(
 			text: `${opp} gây sát thương gấp ${(1 / Math.max(diff.damageRatio, 0.01)).toFixed(1)} lần ${p.name}. Đánh như gãi ngứa.`,
 		});
 	}
-	if (p.damageShare < 0.1 && p.teamPosition !== "UTILITY") {
+	// A frontliner who soaked a big share of the team's damage isn't useless.
+	const tanked = (p.tankShare ?? 0) >= 0.25;
+	if (p.damageShare < 0.1 && p.teamPosition !== "UTILITY" && !tanked) {
 		out.push({
 			group: "damage",
 			severity: 45,

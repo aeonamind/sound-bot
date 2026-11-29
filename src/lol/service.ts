@@ -1,10 +1,15 @@
 import { type Client, Events, type SendableChannels } from "discord.js";
 import type { CustomClient } from "../bot/client";
 import { createLogger } from "../logger";
-import { buildReportMessage, playGaSound } from "./announce";
+import { buildReportMessage } from "./announce";
 import type { LinkedAccount, LolDb } from "./db";
 import type { RiotClient } from "./riot-client";
-import { checkScorable, type MatchReport, scoreMatch } from "./scoring";
+import {
+	checkScorable,
+	type MatchReport,
+	MIN_GROUP_SIZE,
+	scoreMatch,
+} from "./scoring";
 import type { Match, Timeline } from "./types";
 
 const logger = createLogger("LolService");
@@ -114,6 +119,15 @@ export class LolService {
 			accounts.filter((a) => inMatch.has(a.puuid)),
 			(a) => a.guildId,
 		);
+		// A lone linked player has no one to be compared with: stay quiet.
+		for (const [guildId, members] of byGuild) {
+			if (new Set(members.map((m) => m.puuid)).size < MIN_GROUP_SIZE) {
+				logger.log(
+					`Skip ${matchId} in guild ${guildId}: only ${members[0].riotId} is linked`,
+				);
+				byGuild.delete(guildId);
+			}
+		}
 
 		const timeline =
 			byGuild.size > 0 ? await this.fetchTimeline(matchId) : null;
@@ -182,12 +196,6 @@ export class LolService {
 			return;
 		}
 		await channel.send(message);
-
-		const gaDiscordId = report.ga && discordIdByPuuid.get(report.ga.puuid);
-		const guild = client.guilds.cache.get(guildId);
-		if (gaDiscordId && guild) {
-			await playGaSound(client, guild, gaDiscordId);
-		}
 	}
 }
 

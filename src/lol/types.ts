@@ -38,6 +38,9 @@ export interface Participant {
 	visionScore: number;
 	totalTimeSpentDead: number;
 	totalDamageDealtToChampions: number;
+	/** Raw damage received; with damageSelfMitigated it measures how much a tank soaked. */
+	totalDamageTaken?: number;
+	damageSelfMitigated?: number;
 	goldEarned: number;
 	champLevel?: number;
 	gameEndedInEarlySurrender?: boolean;

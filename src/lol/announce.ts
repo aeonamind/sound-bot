@@ -2,21 +2,19 @@ import { join } from "node:path";
 import {
 	AttachmentBuilder,
 	EmbedBuilder,
-	type Guild,
 	type MessageCreateOptions,
 } from "discord.js";
-import { QueryType } from "discord-player";
-import type { CustomClient } from "../bot/client";
-import { createLogger } from "../logger";
 import { describeDiff, statCallouts } from "./matchup";
 import { gaRoast, mvpLine } from "./roasts";
-import { type MatchReport, type PlayerScore, QUEUE_NAMES } from "./scoring";
-
-const logger = createLogger("LolAnnounce");
+import {
+	isFeastAndFeed,
+	type MatchReport,
+	type PlayerScore,
+	QUEUE_NAMES,
+} from "./scoring";
 
 const CLOWN_FILE = "goanhehy-clown.png";
 const CLOWN_PATH = join(import.meta.dir, "../assets/images", CLOWN_FILE);
-export const GA_SOUND_PATH = join(import.meta.dir, "../assets/sounds/ga.mp3");
 
 const RANK_ICONS = ["🐔", "🐣", "🐥", "🐤", "🦅"];
 
@@ -54,6 +52,10 @@ export function buildReportMessage(
 	const result = ga.win ? "✅ Thắng" : "❌ Thua";
 
 	const jabs = statCallouts(ga, ga.laneDiff).map((t) => `> 📉 ${t}`);
+	// With a group this is a title instead; solo reports have no titles.
+	if (solo && isFeastAndFeed(ga)) {
+		jabs.unshift(`> 🚽 \`${kda(ga)}\`: ăn nhiều chết nhiều, ăn đâu ỉa đó.`);
+	}
 
 	const embed = new EmbedBuilder()
 		.setColor(ga.win ? 0xf1c40f : 0xe74c3c)
@@ -117,42 +119,4 @@ export function buildReportMessage(
 		embeds: [embed],
 		files: [new AttachmentBuilder(CLOWN_PATH, { name: CLOWN_FILE })],
 	};
-}
-
-/**
- * Joins the gà's voice channel and plays the sad sound, but only if the bot
- * isn't already playing music in that guild.
- */
-export async function playGaSound(
-	client: CustomClient,
-	guild: Guild,
-	discordId: string,
-): Promise<void> {
-	try {
-		const member = await guild.members.fetch(discordId).catch(() => null);
-		const channel = member?.voice.channel;
-		if (!channel) return;
-
-		const queue = client.player.nodes.get(guild.id);
-		if (queue && (queue.isPlaying() || queue.tracks.size > 0)) {
-			logger.log(`Skip gà sound in ${guild.name}: music is playing`);
-			return;
-		}
-
-		await client.player.play(channel, GA_SOUND_PATH, {
-			searchEngine: QueryType.FILE,
-			nodeOptions: {
-				// No `channel` in metadata → player events stay silent in text chat.
-				metadata: {},
-				volume: 80,
-				selfDeaf: true,
-				leaveOnEnd: true,
-				leaveOnEndCooldown: 2_000,
-				leaveOnEmpty: true,
-				leaveOnEmptyCooldown: 2_000,
-			},
-		});
-	} catch (error) {
-		logger.error(`Failed to play gà sound in ${guild.name}:`, error);
-	}
 }

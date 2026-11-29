@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { checkScorable, scoreMatch } from "./scoring";
+import { checkScorable, isFeastAndFeed, scoreMatch } from "./scoring";
 import type { Match, Participant, TeamPosition } from "./types";
 
 const POSITIONS: TeamPosition[] = [
@@ -199,5 +199,53 @@ describe("scoreMatch", () => {
 		const report = scoreMatch(match, ["100-TOP"]);
 		expect(report.ga?.opponentPuuid).toBeNull();
 		expect(Number.isFinite(report.ga!.gaScore)).toBe(true);
+	});
+
+	it("weighs contribution over raw deaths", () => {
+		// Engage support dies a lot but is in every fight; the mid just hides.
+		const match = makeMatch({
+			"100-UTILITY": { kills: 2, deaths: 9, assists: 22 },
+			"100-MIDDLE": {
+				kills: 2,
+				deaths: 3,
+				assists: 1,
+				totalDamageDealtToChampions: 9000,
+			},
+		});
+		const report = scoreMatch(match, ["100-UTILITY", "100-MIDDLE"]);
+		expect(report.ga?.puuid).toBe("100-MIDDLE");
+	});
+
+	it("credits the lowest-damage player for tanking", () => {
+		const tank = { totalDamageTaken: 45000, damageSelfMitigated: 40000 };
+		const lowDamage = { totalDamageDealtToChampions: 6000 };
+		const base = makeMatch({ "100-TOP": lowDamage });
+		const tanky = makeMatch({ "100-TOP": { ...lowDamage, ...tank } });
+		const perf = (m: Match) =>
+			scoreMatch(m, []).lobby.find((p) => p.puuid === "100-TOP")!.perf;
+		expect(perf(tanky)).toBeGreaterThan(perf(base));
+	});
+
+	it("only uses tanking for the team's lowest damage dealer", () => {
+		// Jungle (15k) isn't the lowest on team 100 (support has 8k).
+		const tank = { totalDamageTaken: 45000, damageSelfMitigated: 40000 };
+		const perf = (m: Match) =>
+			scoreMatch(m, []).lobby.find((p) => p.puuid === "100-JUNGLE")!.perf;
+		expect(perf(makeMatch({ "100-JUNGLE": tank }))).toBe(perf(makeMatch()));
+	});
+
+	it("awards 'Ăn đâu ỉa đó' for >10 kills with deaths ≈ kills", () => {
+		expect(isFeastAndFeed({ kills: 12, deaths: 11 })).toBe(true);
+		expect(isFeastAndFeed({ kills: 12, deaths: 13 })).toBe(true);
+		expect(isFeastAndFeed({ kills: 12, deaths: 12 })).toBe(true);
+		expect(isFeastAndFeed({ kills: 12, deaths: 14 })).toBe(false);
+		expect(isFeastAndFeed({ kills: 10, deaths: 10 })).toBe(false);
+
+		const report = scoreMatch(
+			makeMatch({ "100-BOTTOM": { kills: 13, deaths: 12 } }),
+			["100-BOTTOM", "100-TOP"],
+		);
+		const title = report.titles.find((t) => t.name === "Ăn đâu ỉa đó");
+		expect(title?.puuid).toBe("100-BOTTOM");
 	});
 });
