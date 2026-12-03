@@ -170,7 +170,10 @@ describe("scoreMatch", () => {
 	});
 
 	it("does not punish an even support for low CS", () => {
-		const report = scoreMatch(makeMatch(), ["100-UTILITY", "100-TOP"]);
+		const report = scoreMatch(
+			makeMatch({ "100-TOP": { totalMinionsKilled: 150 } }),
+			["100-UTILITY", "100-TOP"],
+		);
 		const support = report.group.find((p) => p.puuid === "100-UTILITY")!;
 		// Equal to their lane opponent → perf ≈ 50
 		expect(support.perf).toBeCloseTo(50, 0);
@@ -226,12 +229,78 @@ describe("scoreMatch", () => {
 		expect(perf(tanky)).toBeGreaterThan(perf(base));
 	});
 
-	it("only uses tanking for the team's lowest damage dealer", () => {
+	it("credits a tank jungler even when not the lowest damage dealer", () => {
 		// Jungle (15k) isn't the lowest on team 100 (support has 8k).
 		const tank = { totalDamageTaken: 45000, damageSelfMitigated: 40000 };
 		const perf = (m: Match) =>
 			scoreMatch(m, []).lobby.find((p) => p.puuid === "100-JUNGLE")!.perf;
-		expect(perf(makeMatch({ "100-JUNGLE": tank }))).toBe(perf(makeMatch()));
+		expect(perf(makeMatch({ "100-JUNGLE": tank }))).toBeGreaterThan(
+			perf(makeMatch()),
+		);
+	});
+
+	it("gives no tank credit to a carry who soaked less than they dealt", () => {
+		const match = makeMatch({
+			"100-TOP": { totalDamageTaken: 80000 },
+			"100-MIDDLE": { totalDamageTaken: 10000 },
+		});
+		const perf = (m: Match) =>
+			scoreMatch(m, []).lobby.find((p) => p.puuid === "100-MIDDLE")!.perf;
+		expect(perf(match)).toBe(perf(makeMatch()));
+	});
+
+	it("credits an enchanter support for heals and shields", () => {
+		// Soraka vs. a damage support: less damage, but heals the whole team.
+		const enchanter = makeMatch({
+			"100-UTILITY": {
+				totalDamageDealtToChampions: 4000,
+				totalHealsOnTeammates: 25000,
+				totalDamageShieldedOnTeammates: 5000,
+			},
+		});
+		const plainLowDamage = makeMatch({
+			"100-UTILITY": { totalDamageDealtToChampions: 4000 },
+		});
+		const perf = (m: Match) =>
+			scoreMatch(m, []).lobby.find((p) => p.puuid === "100-UTILITY")!.perf;
+		expect(perf(enchanter)).toBeGreaterThan(perf(plainLowDamage));
+		expect(perf(enchanter)).toBeGreaterThanOrEqual(50);
+	});
+
+	it("credits junglers for objectives", () => {
+		const objectives = (jg: number, enemyJg: number) =>
+			makeMatch({
+				"100-JUNGLE": { damageDealtToObjectives: jg },
+				"200-JUNGLE": { damageDealtToObjectives: enemyJg },
+				// Laners chip turrets too, so shares aren't trivially 100%.
+				"100-TOP": { damageDealtToObjectives: 20000 },
+				"200-TOP": { damageDealtToObjectives: 20000 },
+			});
+		const perf = (m: Match) =>
+			scoreMatch(m, []).lobby.find((p) => p.puuid === "100-JUNGLE")!.perf;
+		expect(perf(objectives(40000, 10000))).toBeGreaterThan(
+			perf(objectives(10000, 40000)),
+		);
+	});
+
+	it("is fair across roles: even games give every role ≈ 50", () => {
+		const report = scoreMatch(makeMatch(), []);
+		for (const p of report.lobby) expect(p.perf).toBeCloseTo(50, 0);
+	});
+
+	it("awards titles vs. the lane opponent, not raw numbers", () => {
+		// Top has far less vision than the support, but matches their own opponent;
+		// the support is the one who fell behind theirs.
+		const report = scoreMatch(
+			makeMatch({ "100-UTILITY": { visionScore: 40 } }),
+			["100-TOP", "100-UTILITY"],
+		);
+		expect(report.titles.find((t) => t.name === "Mù")?.puuid).toBe(
+			"100-UTILITY",
+		);
+		// Nobody behind their opponent → no title at all.
+		const even = scoreMatch(makeMatch(), ["100-TOP", "100-UTILITY"]);
+		expect(even.titles.find((t) => t.name === "Mù")).toBeUndefined();
 	});
 
 	it("awards 'Ăn đâu ỉa đó' for >10 kills with deaths ≈ kills", () => {

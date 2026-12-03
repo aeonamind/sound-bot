@@ -161,16 +161,17 @@ export function statCallouts(
 			text: `Thua ${opp} ${fmt(-diff.cs)} lính. Lính còn biết farm giỏi hơn ${p.name}.`,
 		});
 	}
-	if (diff && diff.damageRatio <= 0.5 && diff.damage <= -5000) {
+	// Supports and frontliners aren't there to out-damage their opponent.
+	const tanked = (p.tankShare ?? 0) >= 0.25;
+	const damageRole = p.teamPosition !== "UTILITY" && !tanked;
+	if (damageRole && diff && diff.damageRatio <= 0.5 && diff.damage <= -5000) {
 		out.push({
 			group: "damage",
 			severity: 48,
 			text: `${opp} gây sát thương gấp ${(1 / Math.max(diff.damageRatio, 0.01)).toFixed(1)} lần ${p.name}. Đánh như gãi ngứa.`,
 		});
 	}
-	// A frontliner who soaked a big share of the team's damage isn't useless.
-	const tanked = (p.tankShare ?? 0) >= 0.25;
-	if (p.damageShare < 0.1 && p.teamPosition !== "UTILITY" && !tanked) {
+	if (damageRole && p.damageShare < 0.1) {
 		out.push({
 			group: "damage",
 			severity: 45,

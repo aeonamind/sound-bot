@@ -18,6 +18,8 @@ export async function initLol(config: LolConfig): Promise<LolService | null> {
 	try {
 		const db = LolDb.connect(config.databaseUrl);
 		await db.migrate();
+		const pruned = await db.pruneSoloMatches();
+		if (pruned > 0) logger.log(`Pruned ${pruned} solo match(es) from history`);
 		const riot = new RiotClient({
 			apiKey: config.riotApiKey,
 			accountRegion: config.accountRegion,

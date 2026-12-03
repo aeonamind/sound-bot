@@ -41,6 +41,11 @@ export interface Participant {
 	/** Raw damage received; with damageSelfMitigated it measures how much a tank soaked. */
 	totalDamageTaken?: number;
 	damageSelfMitigated?: number;
+	/** Enchanter output: healing and shielding given to teammates. */
+	totalHealsOnTeammates?: number;
+	totalDamageShieldedOnTeammates?: number;
+	/** Damage to turrets, inhibitors and epic monsters (dragon, baron, herald...). */
+	damageDealtToObjectives?: number;
 	goldEarned: number;
 	champLevel?: number;
 	gameEndedInEarlySurrender?: boolean;
