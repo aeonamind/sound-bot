@@ -40,6 +40,7 @@ export class LolService {
 				this.options.pollIntervalSec * 1000,
 			);
 		};
+		void this.rescoreStale();
 		if (client.isReady()) begin();
 		else client.once(Events.ClientReady, begin);
 	}
@@ -144,6 +145,42 @@ export class LolService {
 				`Match ${matchId} in guild ${guildId}: gà = ${report.ga?.name} (${report.ga?.gaScore})`,
 			);
 			await this.announce(client, guildId, report, discordIdByPuuid);
+		}
+	}
+
+	/**
+	 * Re-scores stored matches computed with an older formula (re-fetched from
+	 * Riot). Never announces. Matches that fail stay stale and retry next start.
+	 */
+	async rescoreStale(): Promise<void> {
+		try {
+			const stale = await this.db.listStaleMatches();
+			if (stale.length === 0) return;
+			logger.log(`Re-scoring ${stale.length} match(es) with the new formula`);
+			const matches = new Map<string, Promise<Match | null>>();
+			let done = 0;
+			for (const s of stale) {
+				try {
+					// The same match can be stored for several guilds: fetch once.
+					if (!matches.has(s.matchId)) {
+						matches.set(s.matchId, this.riot.getMatch(s.matchId));
+					}
+					const match = await matches.get(s.matchId);
+					if (!match) {
+						logger.warn(`Re-score: match ${s.matchId} no longer available`);
+						continue;
+					}
+					const timeline = await this.fetchTimeline(s.matchId);
+					const report = scoreMatch(match, s.discordIdByPuuid.keys(), timeline);
+					await this.db.updateScores(s.guildId, report);
+					done++;
+				} catch (error) {
+					logger.error(`Re-score failed for ${s.matchId}:`, error);
+				}
+			}
+			logger.log(`Re-scored ${done}/${stale.length} match(es)`);
+		} catch (error) {
+			logger.error("Re-scoring stale matches failed:", error);
 		}
 	}
 

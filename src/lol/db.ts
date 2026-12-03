@@ -1,5 +1,10 @@
 import { SQL } from "bun";
-import type { MatchReport } from "./scoring";
+import {
+	type MatchReport,
+	MIN_GROUP_SIZE,
+	type PlayerScore,
+	SCORING_VERSION,
+} from "./scoring";
 
 export interface LinkedAccount {
 	guildId: string;
@@ -7,6 +12,14 @@ export interface LinkedAccount {
 	puuid: string;
 	riotId: string;
 	lastMatchId: string | null;
+}
+
+/** A stored match whose scores were computed with an older formula. */
+export interface StaleMatch {
+	matchId: string;
+	guildId: string;
+	/** Group members as recorded: puuid → discord id. */
+	discordIdByPuuid: Map<string, string>;
 }
 
 export interface LeaderboardRow {
@@ -70,6 +83,24 @@ export class LolDb {
 				PRIMARY KEY (match_id, guild_id, puuid),
 				FOREIGN KEY (match_id, guild_id) REFERENCES lol_matches (match_id, guild_id) ON DELETE CASCADE
 			)`;
+		// Rows from before versioning were scored with the v1 formula.
+		await this.sql`
+			ALTER TABLE lol_matches
+			ADD COLUMN IF NOT EXISTS scoring_version INT NOT NULL DEFAULT 1`;
+	}
+
+	/**
+	 * Drops matches recorded with fewer than MIN_GROUP_SIZE linked players
+	 * (saved before solo games were skipped): a lone player is always the gà
+	 * and skews the leaderboard. Idempotent; returns how many were removed.
+	 */
+	async pruneSoloMatches(): Promise<number> {
+		const rows = await this.sql`
+			DELETE FROM lol_matches m
+			WHERE (SELECT COUNT(*) FROM lol_match_scores s
+				WHERE s.match_id = m.match_id AND s.guild_id = m.guild_id) < ${MIN_GROUP_SIZE}
+			RETURNING match_id`;
+		return rows.length;
 	}
 
 	async linkAccount(
@@ -143,16 +174,14 @@ export class LolDb {
 	): Promise<boolean> {
 		return this.sql.begin(async (tx) => {
 			const inserted = await tx`
-				INSERT INTO lol_matches (match_id, guild_id, queue_id, ended_at)
-				VALUES (${report.matchId}, ${guildId}, ${report.queueId}, ${report.endedAt})
+				INSERT INTO lol_matches (match_id, guild_id, queue_id, ended_at, scoring_version)
+				VALUES (${report.matchId}, ${guildId}, ${report.queueId}, ${report.endedAt}, ${SCORING_VERSION})
 				ON CONFLICT DO NOTHING
 				RETURNING match_id`;
 			if (inserted.length === 0) return false;
 
 			for (const [i, p] of report.group.entries()) {
-				const titles = report.titles
-					.filter((t) => t.puuid === p.puuid)
-					.map((t) => t.name);
+				const { titles, isGa, isMvp } = outcome(report, p);
 				await tx`
 					INSERT INTO lol_match_scores (
 						match_id, guild_id, puuid, discord_id, champion, kills, deaths, assists,
@@ -160,11 +189,52 @@ export class LolDb {
 					) VALUES (
 						${report.matchId}, ${guildId}, ${p.puuid}, ${discordIdByPuuid.get(p.puuid) ?? ""},
 						${p.championName}, ${p.kills}, ${p.deaths}, ${p.assists}, ${p.win}, ${p.gaScore},
-						${i + 1}, ${report.mvp !== null && report.ga?.puuid === p.puuid},
-						${report.mvp?.puuid === p.puuid}, ${JSON.stringify(titles)}::jsonb
+						${i + 1}, ${isGa}, ${isMvp}, ${JSON.stringify(titles)}::jsonb
 					)`;
 			}
 			return true;
+		});
+	}
+
+	/** Matches scored with an older formula than SCORING_VERSION. */
+	async listStaleMatches(): Promise<StaleMatch[]> {
+		const rows = await this.sql`
+			SELECT m.match_id, m.guild_id, s.puuid, s.discord_id
+			FROM lol_matches m
+			JOIN lol_match_scores s ON s.match_id = m.match_id AND s.guild_id = m.guild_id
+			WHERE m.scoring_version < ${SCORING_VERSION}
+			ORDER BY m.ended_at`;
+		const byKey = new Map<string, StaleMatch>();
+		for (const r of rows as Record<string, string>[]) {
+			const key = `${r.guild_id}/${r.match_id}`;
+			let m = byKey.get(key);
+			if (!m) {
+				m = {
+					matchId: r.match_id,
+					guildId: r.guild_id,
+					discordIdByPuuid: new Map(),
+				};
+				byKey.set(key, m);
+			}
+			m.discordIdByPuuid.set(r.puuid, r.discord_id);
+		}
+		return [...byKey.values()];
+	}
+
+	/** Overwrites a stored match's group scores with a freshly computed report. */
+	async updateScores(guildId: string, report: MatchReport): Promise<void> {
+		await this.sql.begin(async (tx) => {
+			for (const [i, p] of report.group.entries()) {
+				const { titles, isGa, isMvp } = outcome(report, p);
+				await tx`
+					UPDATE lol_match_scores
+					SET ga_score = ${p.gaScore}, group_rank = ${i + 1}, is_ga = ${isGa},
+						is_mvp = ${isMvp}, titles = ${JSON.stringify(titles)}::jsonb
+					WHERE match_id = ${report.matchId} AND guild_id = ${guildId} AND puuid = ${p.puuid}`;
+			}
+			await tx`
+				UPDATE lol_matches SET scoring_version = ${SCORING_VERSION}
+				WHERE match_id = ${report.matchId} AND guild_id = ${guildId}`;
 		});
 	}
 
@@ -197,6 +267,15 @@ export class LolDb {
 	async close(): Promise<void> {
 		await this.sql.close();
 	}
+}
+
+/** Per-player flags stored with a report (gà only counts when there's an MVP to compare). */
+function outcome(report: MatchReport, p: PlayerScore) {
+	return {
+		titles: report.titles.filter((t) => t.puuid === p.puuid).map((t) => t.name),
+		isGa: report.mvp !== null && report.ga?.puuid === p.puuid,
+		isMvp: report.mvp?.puuid === p.puuid,
+	};
 }
 
 function toAccount(r: Record<string, unknown>): LinkedAccount {
