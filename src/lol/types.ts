@@ -44,6 +44,8 @@ export interface Participant {
 	/** Enchanter output: healing and shielding given to teammates. */
 	totalHealsOnTeammates?: number;
 	totalDamageShieldedOnTeammates?: number;
+	/** Crowd control: Riot's weighted seconds of CC applied to enemy champions. */
+	timeCCingOthers?: number;
 	/** Damage to turrets, inhibitors and epic monsters (dragon, baron, herald...). */
 	damageDealtToObjectives?: number;
 	goldEarned: number;

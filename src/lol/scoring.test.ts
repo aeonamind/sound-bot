@@ -267,6 +267,73 @@ describe("scoreMatch", () => {
 		expect(perf(enchanter)).toBeGreaterThanOrEqual(50);
 	});
 
+	it("credits a playmaker support for crowd control", () => {
+		// Blitzcrank: low damage, but most of the team's CC (hooks, knock-ups).
+		const cc = (sup: number) =>
+			makeMatch({
+				"100-UTILITY": {
+					totalDamageDealtToChampions: 5000,
+					timeCCingOthers: sup,
+				},
+				"200-UTILITY": { timeCCingOthers: 30 },
+				"100-TOP": { timeCCingOthers: 20 },
+				"200-TOP": { timeCCingOthers: 20 },
+			});
+		const perf = (m: Match) =>
+			scoreMatch(m, []).lobby.find((p) => p.puuid === "100-UTILITY")!.perf;
+		expect(perf(cc(90))).toBeGreaterThan(perf(cc(10)));
+		expect(perf(cc(90))).toBeGreaterThanOrEqual(50);
+	});
+
+	it("gives no CC credit to a carry (Teemo blinds aren't damage)", () => {
+		const cc = (top: number) =>
+			makeMatch({
+				"100-TOP": { totalDamageDealtToChampions: 9000, timeCCingOthers: top },
+				"200-TOP": { timeCCingOthers: 5 },
+			});
+		const perf = (m: Match) =>
+			scoreMatch(m, []).lobby.find((p) => p.puuid === "100-TOP")!.perf;
+		expect(perf(cc(90))).toBe(perf(cc(0)));
+	});
+
+	it("does not make a hard-engage support the gà for dying in fights", () => {
+		// Blitz 2/9/20 in a loss vs. a safe Lux; teammates went even-ish but did less.
+		const match = makeMatch({
+			"200-UTILITY": {
+				kills: 2,
+				deaths: 9,
+				assists: 20,
+				totalDamageDealtToChampions: 7000,
+				visionScore: 60,
+				totalTimeSpentDead: 300,
+				totalDamageTaken: 28000,
+				damageSelfMitigated: 22000,
+				timeCCingOthers: 80,
+			},
+			"100-UTILITY": {
+				kills: 5,
+				deaths: 3,
+				assists: 14,
+				totalDamageDealtToChampions: 20000,
+				timeCCingOthers: 40,
+			},
+			"200-MIDDLE": { kills: 3, deaths: 5, assists: 4 },
+			"200-TOP": { kills: 2, deaths: 6, assists: 5 },
+		});
+		const report = scoreMatch(match, ["200-UTILITY", "200-MIDDLE", "200-TOP"]);
+		expect(report.ga?.puuid).not.toBe("200-UTILITY");
+	});
+
+	it("infers support when Riot gives no position", () => {
+		const match = makeMatch({ "100-UTILITY": { teamPosition: "" } });
+		const sup = scoreMatch(match, []).lobby.find(
+			(p) => p.puuid === "100-UTILITY",
+		)!;
+		expect(sup.teamPosition).toBe("UTILITY");
+		expect(sup.opponentPuuid).toBe("200-UTILITY");
+		expect(sup.perf).toBeCloseTo(50, 0);
+	});
+
 	it("credits junglers for objectives", () => {
 		const objectives = (jg: number, enemyJg: number) =>
 			makeMatch({

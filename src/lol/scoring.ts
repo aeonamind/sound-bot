@@ -25,7 +25,7 @@ export const QUEUE_NAMES: Record<number, string> = {
 type MetricKey =
 	| "deaths"
 	| "kda"
-	| "damageShare"
+	| "impact"
 	| "killParticipation"
 	| "csPerMin"
 	| "visionPerMin"
@@ -35,13 +35,15 @@ type MetricKey =
 type Weights = Record<MetricKey, number>;
 
 /**
- * Judged on contribution (KDA counts assists, kill participation, damage) far
- * more than on raw death count, so a 2/8/20 engage support isn't the gà.
+ * Judged on contribution (fight impact, kill participation) far more than on
+ * dying. Deaths already count inside KDA, so the separate death metrics stay
+ * small: together the three weigh 0.3, not 0.35+, and a 2/9/20 engage support
+ * isn't punished three times for the same deaths.
  */
 export const DEFAULT_WEIGHTS: Weights = {
-	deaths: 0.1,
+	deaths: 0.05,
 	kda: 0.2,
-	damageShare: 0.2,
+	impact: 0.25,
 	killParticipation: 0.25,
 	csPerMin: 0.1,
 	visionPerMin: 0.1,
@@ -49,19 +51,27 @@ export const DEFAULT_WEIGHTS: Weights = {
 	objectives: 0,
 };
 
-/** Supports aren't judged on CS; that weight moves to vision and kill participation. */
+/**
+ * Supports aren't judged on CS; that weight goes to impact (damage, tanking,
+ * heals/shields or crowd control), vision and kill participation. KDA weighs
+ * less: an engage support is meant to go in first.
+ */
 export const SUPPORT_WEIGHTS: Weights = {
-	...DEFAULT_WEIGHTS,
+	deaths: 0.05,
+	kda: 0.15,
+	impact: 0.3,
+	killParticipation: 0.3,
 	csPerMin: 0,
 	visionPerMin: 0.15,
-	killParticipation: 0.3,
+	deadRatio: 0.05,
+	objectives: 0,
 };
 
 /** Junglers are judged on dragons/barons/heralds too; jungle CS matters less. */
 export const JUNGLE_WEIGHTS: Weights = {
 	...DEFAULT_WEIGHTS,
 	csPerMin: 0.05,
-	damageShare: 0.15,
+	impact: 0.2,
 	objectives: 0.1,
 };
 
@@ -76,9 +86,10 @@ export function weightsFor(position: TeamPosition): Weights {
  * version are re-fetched and re-scored on startup so the leaderboard stays fair.
  * v1 = original weights, v2 = contribution-based weights + tank credit,
  * v3 = per-role fairness (frontline/enchanter credit, jungle objectives,
- * role-relative titles).
+ * role-relative titles), v4 = crowd-control credit, lighter death penalty,
+ * role inferred when Riot gives none.
  */
-export const SCORING_VERSION = 3;
+export const SCORING_VERSION = 4;
 
 /** Fewer linked players than this in one match → no automatic report. */
 export const MIN_GROUP_SIZE = 2;
@@ -108,6 +119,8 @@ export interface PlayerStats {
 	utilityShare: number;
 	/** Share of the team's damage to objectives. */
 	objectiveShare: number;
+	/** Share of the team's crowd control on enemy champions. */
+	ccShare: number;
 	killParticipation: number;
 	csPerMin: number;
 	visionPerMin: number;
@@ -190,6 +203,7 @@ export function computeStats(match: Match): PlayerStats[] {
 	const teamMinDamage = new Map<number, number>();
 	const teamUtility = new Map<number, number>();
 	const teamObjectives = new Map<number, number>();
+	const teamCc = new Map<number, number>();
 	const utility = (p: Participant) =>
 		(p.totalHealsOnTeammates ?? 0) + (p.totalDamageShieldedOnTeammates ?? 0);
 	const add = (m: Map<number, number>, k: number, v: number) =>
@@ -200,6 +214,7 @@ export function computeStats(match: Match): PlayerStats[] {
 		add(teamTanked, p.teamId, tanked(p));
 		add(teamUtility, p.teamId, utility(p));
 		add(teamObjectives, p.teamId, p.damageDealtToObjectives ?? 0);
+		add(teamCc, p.teamId, p.timeCCingOthers ?? 0);
 		teamMinDamage.set(
 			p.teamId,
 			Math.min(
@@ -215,12 +230,14 @@ export function computeStats(match: Match): PlayerStats[] {
 		const teamTank = teamTanked.get(p.teamId) ?? 0;
 		const teamUtil = teamUtility.get(p.teamId) ?? 0;
 		const teamObj = teamObjectives.get(p.teamId) ?? 0;
+		const teamCcTotal = teamCc.get(p.teamId) ?? 0;
+		const csPerMin = (p.totalMinionsKilled + p.neutralMinionsKilled) / minutes;
 		return {
 			puuid: p.puuid,
 			name: displayName(p),
 			championName: p.championName,
 			teamId: p.teamId,
-			teamPosition: p.teamPosition,
+			teamPosition: p.teamPosition || inferPosition(p, csPerMin),
 			win: p.win,
 			kills: p.kills,
 			deaths: p.deaths,
@@ -233,8 +250,9 @@ export function computeStats(match: Match): PlayerStats[] {
 			utilityShare: teamUtil > 0 ? utility(p) / teamUtil : 0,
 			objectiveShare:
 				teamObj > 0 ? (p.damageDealtToObjectives ?? 0) / teamObj : 0,
+			ccShare: teamCcTotal > 0 ? (p.timeCCingOthers ?? 0) / teamCcTotal : 0,
 			killParticipation: kills > 0 ? (p.kills + p.assists) / kills : 0,
-			csPerMin: (p.totalMinionsKilled + p.neutralMinionsKilled) / minutes,
+			csPerMin,
 			visionPerMin: p.visionScore / minutes,
 			deadSeconds: p.totalTimeSpentDead,
 			deadRatio: p.totalTimeSpentDead / Math.max(1, gameDuration),
@@ -245,6 +263,17 @@ export function computeStats(match: Match): PlayerStats[] {
 			level: p.champLevel ?? 0,
 		};
 	});
+}
+
+/**
+ * Riot sometimes leaves teamPosition empty (e.g. odd lane swaps). Guess the
+ * role from farm so a roaming support isn't judged on CS like a laner.
+ */
+function inferPosition(p: Participant, csPerMin: number): TeamPosition {
+	const cs = p.totalMinionsKilled + p.neutralMinionsKilled;
+	if (cs > 0 && p.neutralMinionsKilled / cs > 0.5) return "JUNGLE";
+	if (csPerMin < 3) return "UTILITY";
+	return "";
 }
 
 const clamp = (v: number, lo: number, hi: number) =>
@@ -267,6 +296,7 @@ function average(stats: PlayerStats[]): PlayerStats {
 		tankShare: avg("tankShare"),
 		utilityShare: avg("utilityShare"),
 		objectiveShare: avg("objectiveShare"),
+		ccShare: avg("ccShare"),
 		killParticipation: avg("killParticipation"),
 		csPerMin: avg("csPerMin"),
 		visionPerMin: avg("visionPerMin"),
@@ -293,9 +323,28 @@ export function isEnchanter(p: {
 }
 
 /**
+ * A support or frontliner who locked down more of the enemy than their share
+ * of damage: a playmaker (hooks, engage, peel). Carries are left out so a
+ * Teemo's blinds and slows don't stand in for damage they didn't deal.
+ */
+export function isPlaymaker(p: {
+	teamPosition: TeamPosition;
+	ccShare: number;
+	damageShare: number;
+	tankShare: number;
+	lowestTeamDamage?: boolean;
+}): boolean {
+	return (
+		(p.teamPosition === "UTILITY" || isFrontline(p)) &&
+		p.ccShare > p.damageShare
+	);
+}
+
+/**
  * Fight impact vs. the reference: damage dealt, or — whichever compares
- * better — damage soaked for frontliners and heals/shields for enchanters, so
- * a tank or a Soraka isn't judged like a carry.
+ * better — damage soaked for frontliners, heals/shields for enchanters and
+ * crowd control for playmakers, so a tank, a Soraka or a Blitzcrank isn't
+ * judged like a carry.
  */
 function impactRatio(me: PlayerStats, ref: PlayerStats): number {
 	let best = ratio(me.damageShare, ref.damageShare, 0.02);
@@ -304,6 +353,9 @@ function impactRatio(me: PlayerStats, ref: PlayerStats): number {
 	}
 	if (isEnchanter(me)) {
 		best = Math.max(best, ratio(me.utilityShare, ref.utilityShare, 0.02));
+	}
+	if (isPlaymaker(me)) {
+		best = Math.max(best, ratio(me.ccShare, ref.ccShare, 0.02));
 	}
 	return best;
 }
@@ -317,7 +369,7 @@ export function relativeMetrics(
 		// "lower is better" metrics are inverted
 		deaths: ratio(ref.deaths, me.deaths, 1),
 		kda: ratio(me.kda, ref.kda, 0.5),
-		damageShare: impactRatio(me, ref),
+		impact: impactRatio(me, ref),
 		killParticipation: ratio(me.killParticipation, ref.killParticipation, 0.05),
 		csPerMin: ratio(me.csPerMin, ref.csPerMin, 0.5),
 		visionPerMin: ratio(me.visionPerMin, ref.visionPerMin, 0.1),
