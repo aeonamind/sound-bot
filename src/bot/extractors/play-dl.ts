@@ -161,10 +161,38 @@ export class PlayDLExtractor extends BaseExtractor {
 		return track;
 	}
 
-	private createYtDlpStream(youtubeUrl: string): Readable {
+	/**
+	 * Resolves once yt-dlp has produced its first audio bytes. If it exits
+	 * before that (403, bot check, …) the promise rejects, so the caller can
+	 * fall back instead of handing the player an empty stream that ends in
+	 * silence without ever raising a playerError.
+	 */
+	private createYtDlpStream(youtubeUrl: string): Promise<Readable> {
 		const subprocess = youtubedl.exec(youtubeUrl, getYtDlpStreamFlags());
 		const output = new PassThrough({ highWaterMark: 1024 * 1024 * 4 });
 		let cleaned = false;
+		let lastError = "";
+
+		const firstData = new Promise<Readable>((resolve, reject) => {
+			const timer = setTimeout(() => {
+				reject(new Error("yt-dlp produced no audio within 30s"));
+				cleanup();
+			}, 30_000);
+			subprocess.stdout?.once("data", () => {
+				clearTimeout(timer);
+				resolve(output);
+			});
+			subprocess.once("close", (code) => {
+				clearTimeout(timer);
+				reject(
+					new Error(
+						`yt-dlp exited with code ${code} before any audio: ${lastError || "no error output"}`,
+					),
+				);
+			});
+		});
+		// Rejections after the first chunk are irrelevant; avoid unhandled ones.
+		firstData.catch(() => {});
 
 		const cleanup = () => {
 			if (cleaned) return;
@@ -188,6 +216,7 @@ export class PlayDLExtractor extends BaseExtractor {
 
 		subprocess.stderr?.on("data", (chunk: Buffer | string) => {
 			const message = chunk.toString();
+			if (message.includes("ERROR")) lastError = message.trim();
 			if (message.includes("ERROR") || message.includes("warning")) {
 				console.warn(`[yt-dlp] ${message.trim()}`);
 			}
@@ -226,7 +255,7 @@ export class PlayDLExtractor extends BaseExtractor {
 
 		output.on("close", cleanup);
 
-		return output;
+		return firstData;
 	}
 
 	private async createPlayDlStream(youtubeUrl: string): Promise<Readable> {
@@ -238,11 +267,13 @@ export class PlayDLExtractor extends BaseExtractor {
 	}
 
 	private async resolveYoutubeStream(youtubeUrl: string): Promise<Readable> {
+		let ytDlpMessage = "";
 		try {
-			return this.createYtDlpStream(youtubeUrl);
-		} catch {
+			return await this.createYtDlpStream(youtubeUrl);
+		} catch (error) {
+			ytDlpMessage = error instanceof Error ? error.message : String(error);
 			console.warn(
-				`[playdl-extractor] yt-dlp stream failed, trying play-dl: ${youtubeUrl}`,
+				`[playdl-extractor] yt-dlp stream failed, trying play-dl: ${youtubeUrl} (${ytDlpMessage})`,
 			);
 		}
 
@@ -251,7 +282,7 @@ export class PlayDLExtractor extends BaseExtractor {
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			throw new Error(
-				`YouTube stream unavailable for: ${youtubeUrl} (${message})`,
+				`YouTube stream unavailable for: ${youtubeUrl} (yt-dlp: ${ytDlpMessage}; play-dl: ${message})`,
 			);
 		}
 	}

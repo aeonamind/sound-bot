@@ -84,19 +84,21 @@ function resolveWritableCookiesFile(): string | null {
 	}
 }
 
-function buildExtractorArgs(): string {
+/**
+ * Player clients are left to yt-dlp's defaults on purpose: YouTube keeps
+ * locking down individual clients (android_vr now needs a GVS PO token and
+ * web_embedded is SABR-only → HTTP 403), and each yt-dlp release ships a
+ * default set that still works. Override via YT_DLP_EXTRACTOR_ARGS if needed.
+ */
+export function buildExtractorArgs(): string | undefined {
 	if (process.env.YT_DLP_EXTRACTOR_ARGS?.trim()) {
 		return process.env.YT_DLP_EXTRACTOR_ARGS.trim();
 	}
 
-	const clients = resolveCookiesFile()
-		? "web_safari"
-		: "android_vr,web_embedded";
-	const parts = [`player-client=${clients}`];
 	const poToken = process.env.YT_DLP_PO_TOKEN?.trim();
-	if (poToken) parts.push(`po_token=web+${poToken}`);
+	if (poToken) return `youtube:po_token=web+${poToken}`;
 
-	return `youtube:${parts.join(";")}`;
+	return undefined;
 }
 
 export function getYtDlpStreamFlags(): YtDlpFlags {
@@ -112,11 +114,13 @@ export function getYtDlpStreamFlags(): YtDlpFlags {
 		fragmentRetries: 10,
 		skipUnavailableFragments: true,
 		httpChunkSize: "10M",
-		extractorArgs: buildExtractorArgs(),
 		remoteComponent: "ejs:github",
 		jsRuntimes: YT_DLP_JS_RUNTIME,
 		cacheDir: YT_DLP_CACHE_DIR,
 	};
+
+	const extractorArgs = buildExtractorArgs();
+	if (extractorArgs) flags.extractorArgs = extractorArgs;
 
 	const cookiesFile = resolveWritableCookiesFile();
 	if (cookiesFile) flags.cookies = cookiesFile;
@@ -161,7 +165,7 @@ export function logYtDlpConfig(): void {
 	const writableCookies = resolveWritableCookiesFile();
 	const extractorArgs = buildExtractorArgs();
 
-	console.log(`yt-dlp extractor args: ${extractorArgs}`);
+	console.log(`yt-dlp extractor args: ${extractorArgs ?? "(yt-dlp defaults)"}`);
 	console.log(`yt-dlp js runtime: ${YT_DLP_JS_RUNTIME}`);
 
 	if (cookiesFile) {
