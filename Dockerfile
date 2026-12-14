@@ -13,6 +13,8 @@ ENV HUSKY=0
 
 RUN bun install --frozen-lockfile --production
 
+FROM denoland/deno:bin-2.9.9 AS deno
+
 FROM oven/bun:1-slim
 
 WORKDIR /app
@@ -28,6 +30,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get autoremove -y \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+
+# yt-dlp solves YouTube's JS challenges with Deno (its recommended runtime;
+# newer bun releases are reported as unsupported).
+COPY --from=deno /deno /usr/local/bin/deno
 
 ENV FFMPEG_PATH=/usr/bin/ffmpeg
 ENV YT_DLP_PATH=/usr/local/bin/yt-dlp

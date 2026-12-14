@@ -6,11 +6,17 @@ import {
 	type RESTPostAPIChatInputApplicationCommandsJSONBody,
 	Routes,
 } from "discord.js";
+import type { GuildQueue } from "discord-player";
 import { glob } from "glob";
 import type { BotConfig } from "../config";
 import { createLogger } from "../logger";
 import { initLol } from "../lol";
-import { ffmpegInputArgs } from "../player-config";
+import {
+	applyEncoderBitrate,
+	ffmpegInputArgs,
+	isOpusPassthrough,
+	resolveEncoderBitrate,
+} from "../player-config";
 import {
 	isStreamTeardownError,
 	isYoutubeBackedTrack,
@@ -158,6 +164,23 @@ export class BotService {
 		}
 	}
 
+	private applyBitrate(queue: GuildQueue): void {
+		const bitrate = resolveEncoderBitrate(queue.channel?.bitrate);
+		try {
+			const applied = applyEncoderBitrate(
+				queue.dispatcher?.audioResource?.encoder,
+				bitrate,
+			);
+			this.logger.debug(
+				applied
+					? `[player] opus bitrate set to ${bitrate / 1000} kbps`
+					: "[player] opus passthrough, no re-encode",
+			);
+		} catch (error) {
+			this.logger.warn("Failed to set opus bitrate:", error);
+		}
+	}
+
 	private registerPlayerEvents(): void {
 		const { player } = this.client;
 
@@ -171,6 +194,7 @@ export class BotService {
 
 		player.events.on("playerStart", (queue, track) => {
 			this.logger.log(`Now playing: ${track.title}`);
+			this.applyBitrate(queue);
 			queue.metadata.channel?.send(
 				`🎶 | Now playing: **${track.title}** by **${track.author}**\n` +
 					`Duration: \`${track.duration}\` | Requested by: ${track.requestedBy}`,
@@ -272,9 +296,14 @@ export class BotService {
 		player.events.on(
 			"willPlayTrack" as any,
 			(queue: any, track: any, _config: any, done: () => void) => {
-				queue.filters.ffmpeg.setInputArgs([...ffmpegInputArgs]);
+				const passthrough = isOpusPassthrough(track);
+				// Any FFmpeg args would force the FFmpeg path, so clear them for
+				// passthrough tracks (they persist on the queue between tracks).
+				queue.filters.ffmpeg.setInputArgs(
+					passthrough ? [] : [...ffmpegInputArgs],
+				);
 				this.logger.debug(
-					`[willPlayTrack] ${track?.title} | extractor: ${track?.extractor?.identifier}`,
+					`[willPlayTrack] ${track?.title} | extractor: ${track?.extractor?.identifier} | ${passthrough ? "opus passthrough" : "ffmpeg"}`,
 				);
 				done();
 			},

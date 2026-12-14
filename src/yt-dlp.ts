@@ -14,13 +14,36 @@ const DEFAULT_COOKIE_PATHS = [
 ] as const;
 const WRITABLE_COOKIES_PATH = "/tmp/youtube-cookies.txt";
 const YT_DLP_CACHE_DIR = "/tmp/yt-dlp-cache";
-const YT_DLP_JS_RUNTIME = "bun:/usr/local/bin/bun";
+const JS_RUNTIME_CANDIDATES = [
+	// Deno is yt-dlp's recommended runtime; newer bun releases are unsupported.
+	["deno", "/usr/local/bin/deno"],
+	["bun", "/usr/local/bin/bun"],
+] as const;
 
 let resolvedCookiesFile: string | null | undefined;
 let writableCookiesFile: string | null | undefined;
 let youtubeDlInstance:
 	| ReturnType<typeof createYoutubeDl>
 	| typeof youtubedlDefault;
+
+type JsRuntimeFlag = NonNullable<Flags["jsRuntimes"]>;
+
+let resolvedJsRuntime: JsRuntimeFlag | undefined;
+
+/** yt-dlp --js-runtimes value: YT_DLP_JS_RUNTIMES, else Deno, else bun. */
+export function resolveJsRuntime(): JsRuntimeFlag {
+	if (resolvedJsRuntime !== undefined) return resolvedJsRuntime;
+
+	const override = process.env.YT_DLP_JS_RUNTIMES?.trim();
+	if (override) {
+		resolvedJsRuntime = override as JsRuntimeFlag;
+		return resolvedJsRuntime;
+	}
+
+	const found = JS_RUNTIME_CANDIDATES.find(([, path]) => existsSync(path));
+	resolvedJsRuntime = found ? `${found[0]}:${found[1]}` : "deno";
+	return resolvedJsRuntime;
+}
 
 export function resolveYoutubeDl() {
 	if (youtubeDlInstance) return youtubeDlInstance;
@@ -104,8 +127,9 @@ export function buildExtractorArgs(): string | undefined {
 export function getYtDlpStreamFlags(): YtDlpFlags {
 	const flags: YtDlpFlags = {
 		// HTTPS progressive audio only — never fall back to DASH/HLS (stutters when piped).
+		// Opus audio first: WebM/Opus is passed to Discord without re-encoding.
 		format:
-			"ba[protocol=https]/bestaudio[protocol=https]/best[format_id=18]/best[ext=mp4][protocol=https]",
+			"ba[acodec=opus][protocol=https]/ba[protocol=https]/bestaudio[protocol=https]/best[format_id=18]/best[ext=mp4][protocol=https]",
 		output: "-",
 		noPart: true,
 		quiet: true,
@@ -115,7 +139,7 @@ export function getYtDlpStreamFlags(): YtDlpFlags {
 		skipUnavailableFragments: true,
 		httpChunkSize: "10M",
 		remoteComponent: "ejs:github",
-		jsRuntimes: YT_DLP_JS_RUNTIME,
+		jsRuntimes: resolveJsRuntime(),
 		cacheDir: YT_DLP_CACHE_DIR,
 	};
 
@@ -166,7 +190,7 @@ export function logYtDlpConfig(): void {
 	const extractorArgs = buildExtractorArgs();
 
 	console.log(`yt-dlp extractor args: ${extractorArgs ?? "(yt-dlp defaults)"}`);
-	console.log(`yt-dlp js runtime: ${YT_DLP_JS_RUNTIME}`);
+	console.log(`yt-dlp js runtime: ${resolveJsRuntime()}`);
 
 	if (cookiesFile) {
 		console.log(`yt-dlp cookies: ${cookiesFile}`);

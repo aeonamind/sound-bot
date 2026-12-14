@@ -11,6 +11,8 @@ import {
 	Util,
 } from "discord-player";
 import play from "play-dl";
+import { isWebmHeader, markOpusPassthrough } from "../../player-config";
+import { pickBestMatch, searchYoutubeMusicSongs } from "../../youtube-music";
 import {
 	getYtDlpStreamFlags,
 	loadYoutubeCookieHeader,
@@ -19,6 +21,22 @@ import {
 } from "../../yt-dlp";
 
 const youtubedl = resolveYoutubeDl();
+
+/** discord-voip StreamType.WebmOpus */
+const WEBM_OPUS = "webm/opus";
+
+type YtDlpStream = { stream: Readable; webm: boolean };
+
+type BridgeData = {
+	title: string;
+	description: string;
+	author: string;
+	url: string;
+	thumbnail: string;
+	durationRaw: string;
+	views: number;
+	live: boolean;
+};
 
 type BridgeSource = {
 	identifier: string;
@@ -131,16 +149,7 @@ export class PlayDLExtractor extends BaseExtractor {
 	}
 
 	private buildTrack(
-		data: {
-			title: string;
-			description: string;
-			author: string;
-			url: string;
-			thumbnail: string;
-			durationRaw: string;
-			views: number;
-			live: boolean;
-		},
+		data: BridgeData,
 		context: ExtractorSearchContext,
 		queryType: SearchQueryType,
 	): Track {
@@ -167,20 +176,20 @@ export class PlayDLExtractor extends BaseExtractor {
 	 * fall back instead of handing the player an empty stream that ends in
 	 * silence without ever raising a playerError.
 	 */
-	private createYtDlpStream(youtubeUrl: string): Promise<Readable> {
+	private createYtDlpStream(youtubeUrl: string): Promise<YtDlpStream> {
 		const subprocess = youtubedl.exec(youtubeUrl, getYtDlpStreamFlags());
 		const output = new PassThrough({ highWaterMark: 1024 * 1024 * 4 });
 		let cleaned = false;
 		let lastError = "";
 
-		const firstData = new Promise<Readable>((resolve, reject) => {
+		const firstData = new Promise<YtDlpStream>((resolve, reject) => {
 			const timer = setTimeout(() => {
 				reject(new Error("yt-dlp produced no audio within 30s"));
 				cleanup();
 			}, 30_000);
-			subprocess.stdout?.once("data", () => {
+			subprocess.stdout?.once("data", (chunk: Buffer) => {
 				clearTimeout(timer);
-				resolve(output);
+				resolve({ stream: output, webm: isWebmHeader(chunk) });
 			});
 			subprocess.once("close", (code) => {
 				clearTimeout(timer);
@@ -266,10 +275,20 @@ export class PlayDLExtractor extends BaseExtractor {
 		return result.stream;
 	}
 
-	private async resolveYoutubeStream(youtubeUrl: string): Promise<Readable> {
+	/**
+	 * WebM/Opus from yt-dlp is handed to discord-player as-is so its Opus
+	 * packets go to Discord without a decode/re-encode round trip; anything
+	 * else (MP4/AAC, play-dl) goes through FFmpeg.
+	 */
+	private async resolveYoutubeStream(
+		track: Track,
+		youtubeUrl: string,
+	): Promise<ExtractorStreamable> {
 		let ytDlpMessage = "";
 		try {
-			return await this.createYtDlpStream(youtubeUrl);
+			const { stream, webm } = await this.createYtDlpStream(youtubeUrl);
+			markOpusPassthrough(track, webm);
+			return webm ? { $fmt: WEBM_OPUS, stream } : stream;
 		} catch (error) {
 			ytDlpMessage = error instanceof Error ? error.message : String(error);
 			console.warn(
@@ -278,7 +297,9 @@ export class PlayDLExtractor extends BaseExtractor {
 		}
 
 		try {
-			return await this.createPlayDlStream(youtubeUrl);
+			const stream = await this.createPlayDlStream(youtubeUrl);
+			markOpusPassthrough(track, false);
+			return stream;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			throw new Error(
@@ -293,7 +314,7 @@ export class PlayDLExtractor extends BaseExtractor {
 			throw new Error(`Cannot stream non-YouTube URL: ${url ?? "undefined"}`);
 		}
 
-		return this.resolveYoutubeStream(url);
+		return this.resolveYoutubeStream(track, url);
 	}
 
 	async bridge(
@@ -309,36 +330,81 @@ export class PlayDLExtractor extends BaseExtractor {
 			`${track.author} - ${track.title}`;
 
 		try {
-			const results = await play.search(query, {
-				source: { youtube: "video" },
-				limit: 1,
-			});
+			const data =
+				(await this.findOfficialAudio(track, query)) ??
+				(await this.findYoutubeVideo(query));
+			if (!data) return null;
 
-			const video = results[0];
-			if (!video?.url || play.yt_validate(video.url) !== "video") return null;
-
-			const bridgedTrack = this.buildTrack(
-				{
-					title: video.title ?? "Unknown",
-					description: video.description ?? "",
-					author: video.channel?.name ?? "Unknown",
-					url: video.url,
-					thumbnail: video.thumbnails[0]?.url ?? "",
-					durationRaw: video.durationRaw ?? "0:00",
-					views: video.views ?? 0,
-					live: video.live,
-				},
+			track.bridgedTrack = this.buildTrack(
+				data,
 				{ requestedBy: track.requestedBy },
 				QueryType.YOUTUBE_SEARCH,
 			);
-
-			track.bridgedTrack = bridgedTrack;
 			track.bridgedExtractor = this;
 
-			return this.resolveYoutubeStream(video.url);
+			return await this.resolveYoutubeStream(track, data.url);
 		} catch {
 			return null;
 		}
+	}
+
+	/** Official studio audio from YouTube Music, if a confident match exists. */
+	private async findOfficialAudio(
+		track: Track,
+		query: string,
+	): Promise<BridgeData | null> {
+		const songs = await searchYoutubeMusicSongs(query);
+		const song = pickBestMatch(songs, {
+			title: track.title,
+			author: track.author,
+			durationMs: track.durationMS || undefined,
+		});
+
+		if (!song) {
+			console.log(
+				`[playdl-extractor] no YouTube Music match for "${query}" (${songs.length} results), using YouTube search`,
+			);
+			return null;
+		}
+
+		console.log(
+			`[playdl-extractor] "${query}" → YouTube Music: ${song.artists} - ${song.title} (${song.videoId})`,
+		);
+
+		return {
+			title: song.title,
+			description: "",
+			author: song.artists,
+			url: `https://www.youtube.com/watch?v=${song.videoId}`,
+			thumbnail: song.thumbnail ?? track.thumbnail ?? "",
+			durationRaw:
+				song.durationSec !== null
+					? Util.buildTimeCode(Util.parseMS(song.durationSec * 1_000))
+					: track.duration,
+			views: 0,
+			live: false,
+		};
+	}
+
+	private async findYoutubeVideo(query: string): Promise<BridgeData | null> {
+		const results = await play.search(query, {
+			source: { youtube: "video" },
+			limit: 1,
+		});
+
+		const video = results[0];
+		if (!video?.url || play.yt_validate(video.url) !== "video") return null;
+
+		return {
+			title: video.title ?? "Unknown",
+			description: video.description ?? "",
+			author: video.channel?.name ?? "Unknown",
+			url: video.url,
+			thumbnail: video.thumbnails[0]?.url ?? "",
+			durationRaw: video.durationRaw ?? "0:00",
+			views: video.views ?? 0,
+			live: video.live,
+		};
 	}
 
 	emptyResponse(): ExtractorInfo {
