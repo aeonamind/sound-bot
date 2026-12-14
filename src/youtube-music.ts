@@ -159,7 +159,7 @@ const VARIANT_MARKERS = [
 export function normalize(text: string): string {
 	return text
 		.normalize("NFD")
-		.replace(/[-]/g, "")
+		.replace(/\p{M}+/gu, "")
 		.replace(/đ/gi, "d")
 		.toLowerCase()
 		.replace(/[^\p{L}\p{N}]+/gu, " ")
