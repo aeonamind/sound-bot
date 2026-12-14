@@ -1,4 +1,9 @@
-import type { GuildNodeCreateOptions, Track } from "discord-player";
+import type { Readable } from "node:stream";
+import type {
+	GuildNodeCreateOptions,
+	PostProcessedResult,
+	Track,
+} from "discord-player";
 
 /**
  * FFmpeg input tuning for streams that can't be passed through (MP4/AAC from
@@ -35,7 +40,26 @@ export const defaultNodeOptions: GuildNodeCreateOptions = {
 	disableCompressor: true,
 	disableReverb: true,
 	disableSeeker: true,
+	// discord-player's default hook reports every stream as Raw (PCM), which
+	// overrides the "opus" type it chose for demuxed WebM/Opus: the packets are
+	// then re-encoded as if they were PCM and playback ends after ~100 ms.
+	onAfterCreateStream: async (stream, _queue, track) => ({
+		stream,
+		type: resolveStreamType(stream, track),
+	}),
 };
+
+/**
+ * Passthrough tracks reach the dispatcher as an object-mode stream of Opus
+ * packets (WebM demuxer output); everything else is s16le PCM from FFmpeg.
+ */
+export function resolveStreamType(
+	stream: Readable,
+	track: Track | null | undefined,
+): PostProcessedResult["type"] {
+	const opus = isOpusPassthrough(track) && stream.readableObjectMode;
+	return (opus ? "opus" : "raw") as PostProcessedResult["type"];
+}
 
 const opusPassthroughTracks = new WeakSet<Track>();
 

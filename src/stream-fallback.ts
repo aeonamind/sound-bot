@@ -1,5 +1,6 @@
 import type { Player, Track } from "discord-player";
 import { PlayDLExtractor } from "./bot/extractors/play-dl";
+import { markOpusPassthrough } from "./player-config";
 
 export const SOUNDCLOUD_EXTRACTOR_ID =
 	"com.discord-player.soundcloudextractor" as const;
@@ -67,6 +68,8 @@ export async function trySoundCloudBridge(
 	if (!soundcloud) return false;
 
 	markFallbackUsed(track, "soundcloud");
+	// SoundCloud audio goes through FFmpeg, never Opus passthrough.
+	markOpusPassthrough(track, false);
 	track.bridgedTrack = null;
 	track.bridgedExtractor = null;
 
