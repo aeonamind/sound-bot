@@ -1,4 +1,5 @@
 import type {
+	AutocompleteInteraction,
 	ChatInputCommandInteraction,
 	ClientEvents,
 	SlashCommandBuilder,
@@ -18,6 +19,11 @@ export interface Command {
 	cooldown?: number;
 	execute: (
 		interaction: ChatInputCommandInteraction,
+		client: CustomClient,
+	) => Promise<unknown> | unknown;
+	/** Answers autocomplete for options declared with `setAutocomplete(true)`. */
+	autocomplete?: (
+		interaction: AutocompleteInteraction,
 		client: CustomClient,
 	) => Promise<unknown> | unknown;
 }
