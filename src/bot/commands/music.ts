@@ -28,15 +28,7 @@ const command: Command = {
 		.addSubcommand((subcommand) =>
 			subcommand
 				.setName("volume")
-				.setDescription("Adjust the volume")
-				.addNumberOption((option) =>
-					option
-						.setName("percent")
-						.setDescription("Volume percentage (1-100)")
-						.setMinValue(1)
-						.setMaxValue(100)
-						.setRequired(true),
-				),
+				.setDescription("How to change the bot's volume"),
 		)
 		.addSubcommand((subcommand) =>
 			subcommand.setName("queue").setDescription("Show the current queue"),
@@ -123,18 +115,13 @@ const command: Command = {
 				}
 
 				case "volume": {
-					if (!queue || !queue.isPlaying()) {
-						return interaction.reply({
-							content: "❌ No music is being played!",
-							ephemeral: true,
-						});
-					}
-
-					const volume = interaction.options.getNumber("percent", true);
-					queue.node.setVolume(volume);
-
+					// Audio is passed through untouched (no re-encode), so the bot
+					// can't scale volume; each listener sets it in Discord.
 					return interaction.reply({
-						content: `🔊 | Volume set to **${volume}%**`,
+						content:
+							"🔊 | To keep the original audio quality the bot no longer changes volume.\n" +
+							"Right-click the bot in the voice channel (long-press on mobile) → **User Volume** to set it just for you.",
+						ephemeral: true,
 					});
 				}
 

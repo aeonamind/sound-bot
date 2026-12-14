@@ -33,7 +33,8 @@ export class CustomClient extends Client {
 		const ffmpegPath = initFfmpeg();
 		this.player = new Player(this, {
 			ffmpegPath,
-			skipFFmpeg: false,
+			// Lets WebM/Opus streams bypass FFmpeg (see defaultNodeOptions).
+			skipFFmpeg: true,
 		});
 	}
 
