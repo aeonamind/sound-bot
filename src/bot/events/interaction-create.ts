@@ -9,6 +9,25 @@ const event: BotEvent<typeof Events.InteractionCreate> = {
 	name: Events.InteractionCreate,
 
 	async execute(interaction: Interaction) {
+		if (interaction.isAutocomplete()) {
+			const client = interaction.client as CustomClient;
+			const command = client.commands.get(interaction.commandName);
+			if (!command?.autocomplete) return;
+
+			try {
+				await command.autocomplete(interaction, client);
+			} catch (error) {
+				logger.error(
+					`Error in autocomplete for ${interaction.commandName}:`,
+					error,
+				);
+				if (!interaction.responded) {
+					await interaction.respond([]).catch(() => {});
+				}
+			}
+			return;
+		}
+
 		if (!interaction.isChatInputCommand()) return;
 
 		const client = interaction.client as CustomClient;
